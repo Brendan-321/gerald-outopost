@@ -1,0 +1,108 @@
+"""Posts the next video in queue.json as an Instagram Reel, then adds the first comment.
+
+Runs in GitHub Actions. Needs secrets IG_TOKEN (Instagram Login long-lived token)
+and IG_USER_ID. Videos are served publicly from GitHub Pages (PAGES_BASE).
+State lives in posted.json, which the workflow commits back after each run.
+"""
+import json, os, sys, time, urllib.parse, urllib.request, urllib.error
+from datetime import datetime, timezone
+
+API = "https://graph.instagram.com/v23.0"
+TOKEN = os.environ["IG_TOKEN"]
+USER = os.environ["IG_USER_ID"]
+PAGES = os.environ["PAGES_BASE"].rstrip("/")
+MIN_GAP_H = float(os.environ.get("MIN_GAP_HOURS", "6"))
+DRY = os.environ.get("DRY_RUN") == "1"
+
+
+def call(method, path, **params):
+    params["access_token"] = TOKEN
+    data = urllib.parse.urlencode(params).encode()
+    url = f"{API}/{path}"
+    if method == "GET":
+        req = urllib.request.Request(f"{url}?{data.decode()}")
+    else:
+        req = urllib.request.Request(url, data=data, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"{method} {path}: {e.code} {e.read().decode()[:400]}")
+
+
+def load(path, default):
+    try:
+        return json.load(open(path))
+    except FileNotFoundError:
+        return default
+
+
+def save_state(state):
+    json.dump(state, open("posted.json", "w"), indent=1, ensure_ascii=False)
+
+
+def post_one(item):
+    video_url = f"{PAGES}/videos/{urllib.parse.quote(item['file'])}"
+    head = urllib.request.Request(video_url, method="HEAD")
+    with urllib.request.urlopen(head, timeout=30) as r:
+        if r.status != 200:
+            raise RuntimeError(f"video not reachable: {video_url}")
+    if DRY:
+        print("DRY RUN, would post", video_url)
+        return "dry-run"
+    c = call("POST", f"{USER}/media", media_type="REELS", video_url=video_url,
+             caption=item["caption"], share_to_feed="true", is_ai_generated="true")
+    cid = c["id"]
+    for _ in range(30):                      # wait up to ~10 min for processing
+        time.sleep(20)
+        st = call("GET", cid, fields="status_code,status").get("status_code")
+        if st == "FINISHED":
+            break
+        if st in ("ERROR", "EXPIRED"):
+            raise RuntimeError(f"container {cid} status {st}")
+    else:
+        raise RuntimeError(f"container {cid} never finished processing")
+    media_id = call("POST", f"{USER}/media_publish", creation_id=cid)["id"]
+    try:
+        call("POST", f"{media_id}/comments", message=item["comment"])
+    except RuntimeError as e:                # the post is live; a missing comment is not fatal
+        print("comment failed:", e)
+    return media_id
+
+
+def main():
+    queue = load("queue.json", [])
+    state = load("posted.json", {"posted": [], "failed": []})
+    done = {p["file"] for p in state["posted"]} | {f["file"] for f in state["failed"]}
+    if state["posted"] and not DRY:
+        last = datetime.fromisoformat(state["posted"][-1]["at"])
+        gap = (datetime.now(timezone.utc) - last).total_seconds() / 3600
+        if gap < MIN_GAP_H:
+            print(f"last post {gap:.1f}h ago, skipping")
+            return
+    pending = [q for q in queue if q["file"] not in done]
+    if not pending:
+        print("queue empty, nothing to post")
+        return
+    for item in pending[:2]:                 # if one fails, try the next once
+        try:
+            mid = post_one(item)
+            print("posted", item["file"], mid)
+            if not DRY:
+                state["posted"].append({"file": item["file"], "media_id": mid,
+                                        "at": datetime.now(timezone.utc).isoformat()})
+                save_state(state)
+            return
+        except Exception as e:
+            print("FAILED", item["file"], e)
+            if "access token" in str(e).lower() or "OAuthException" in str(e):
+                save_state(state)
+                sys.exit("token problem, stopping")   # don't burn the queue on a dead token
+            state["failed"].append({"file": item["file"], "error": str(e)[:300],
+                                    "at": datetime.now(timezone.utc).isoformat()})
+            save_state(state)
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
