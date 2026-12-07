@@ -7,9 +7,11 @@ State lives in posted.json, which the workflow commits back after each run.
 import json, os, sys, time, urllib.parse, urllib.request, urllib.error
 from datetime import datetime, timezone
 
-API = "https://graph.instagram.com/v23.0"
-TOKEN = os.environ["IG_TOKEN"]
-USER = os.environ["IG_USER_ID"]
+TOKEN = os.environ["IG_TOKEN"].strip().strip('"').strip("'")
+USER = os.environ["IG_USER_ID"].strip()
+# Instagram Login tokens start with "IG"; Facebook/unified-login tokens with "EAA"
+API = ("https://graph.instagram.com/v23.0" if TOKEN.startswith("IG")
+       else "https://graph.facebook.com/v23.0")
 PAGES = os.environ["PAGES_BASE"].rstrip("/")
 MIN_GAP_H = float(os.environ.get("MIN_GAP_HOURS", "6"))
 DRY = os.environ.get("DRY_RUN") == "1"
@@ -55,9 +57,9 @@ def post_one(item):
     if not ok:                               # hosting problem, not this video's fault: retry next run
         raise Unreachable(video_url)
     if DRY:
-        me = call("GET", "me", fields="user_id,username")
-        print("token OK for", me.get("username"), "user_id", me.get("user_id"),
-              "(matches secret)" if str(me.get("user_id")) == USER else "(DOES NOT match IG_USER_ID)")
+        print("token starts with", TOKEN[:3], "length", len(TOKEN), "-> using", API)
+        me = call("GET", USER, fields="username")
+        print("token OK, can read account", me.get("username"), "id", USER)
         print("DRY RUN, would post", video_url)
         return "dry-run"
     c = call("POST", f"{USER}/media", media_type="REELS", video_url=video_url,
