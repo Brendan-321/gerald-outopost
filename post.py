@@ -48,6 +48,9 @@ def post_one(item):
         if r.status != 200:
             raise RuntimeError(f"video not reachable: {video_url}")
     if DRY:
+        me = call("GET", "me", fields="user_id,username")
+        print("token OK for", me.get("username"), "user_id", me.get("user_id"),
+              "(matches secret)" if str(me.get("user_id")) == USER else "(DOES NOT match IG_USER_ID)")
         print("DRY RUN, would post", video_url)
         return "dry-run"
     c = call("POST", f"{USER}/media", media_type="REELS", video_url=video_url,
