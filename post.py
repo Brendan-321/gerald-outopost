@@ -60,6 +60,16 @@ def post_one(item):
         print("token starts with", TOKEN[:3], "length", len(TOKEN), "-> using", API)
         me = call("GET", USER, fields="username")
         print("token OK, can read account", me.get("username"), "id", USER)
+        try:
+            d = call("GET", "debug_token", input_token=TOKEN).get("data", {})
+            exp = d.get("data_access_expires_at") or d.get("expires_at")
+            print("token expires_at:", d.get("expires_at"), "data_access_expires_at:",
+                  d.get("data_access_expires_at"), "scopes:", d.get("scopes"))
+            if d.get("expires_at"):
+                print("expires:", datetime.fromtimestamp(d["expires_at"], timezone.utc).isoformat()
+                      if d["expires_at"] else "never")
+        except Exception as e:
+            print("could not read token expiry:", e)
         print("DRY RUN, would post", video_url)
         return "dry-run"
     c = call("POST", f"{USER}/media", media_type="REELS", video_url=video_url,
