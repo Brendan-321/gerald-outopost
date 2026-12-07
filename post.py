@@ -41,12 +41,19 @@ def save_state(state):
     json.dump(state, open("posted.json", "w"), indent=1, ensure_ascii=False)
 
 
+class Unreachable(Exception):
+    pass
+
+
 def post_one(item):
     video_url = f"{PAGES}/videos/{urllib.parse.quote(item['file'])}"
-    head = urllib.request.Request(video_url, method="HEAD")
-    with urllib.request.urlopen(head, timeout=30) as r:
-        if r.status != 200:
-            raise RuntimeError(f"video not reachable: {video_url}")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(video_url, method="HEAD"), timeout=30) as r:
+            ok = r.status == 200
+    except Exception:
+        ok = False
+    if not ok:                               # hosting problem, not this video's fault: retry next run
+        raise Unreachable(video_url)
     if DRY:
         me = call("GET", "me", fields="user_id,username")
         print("token OK for", me.get("username"), "user_id", me.get("user_id"),
@@ -96,8 +103,12 @@ def main():
                                         "at": datetime.now(timezone.utc).isoformat()})
                 save_state(state)
             return
+        except Unreachable as e:
+            sys.exit(f"video hosting not reachable ({e}); nothing recorded, will retry next run")
         except Exception as e:
             print("FAILED", item["file"], e)
+            if DRY:
+                sys.exit("dry run failed; nothing recorded")
             if "access token" in str(e).lower() or "OAuthException" in str(e):
                 save_state(state)
                 sys.exit("token problem, stopping")   # don't burn the queue on a dead token
