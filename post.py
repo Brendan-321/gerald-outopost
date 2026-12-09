@@ -5,7 +5,7 @@ and IG_USER_ID. Videos are served publicly from GitHub Pages (PAGES_BASE).
 State lives in posted.json, which the workflow commits back after each run.
 """
 import json, os, sys, time, urllib.parse, urllib.request, urllib.error
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 TOKEN = os.environ["IG_TOKEN"].strip().strip('"').strip("'")
 USER = os.environ["IG_USER_ID"].strip()
@@ -13,7 +13,8 @@ USER = os.environ["IG_USER_ID"].strip()
 API = ("https://graph.instagram.com/v23.0" if TOKEN.startswith("IG")
        else "https://graph.facebook.com/v23.0")
 PAGES = os.environ["PAGES_BASE"].rstrip("/")
-MIN_GAP_H = float(os.environ.get("MIN_GAP_HOURS", "6"))
+MIN_GAP_H = float(os.environ.get("MIN_GAP_HOURS", "4"))
+SLOT_HOURS = (17, 0)
 DRY = os.environ.get("DRY_RUN") == "1"
 
 
@@ -96,12 +97,21 @@ def main():
     queue = load("queue.json", [])
     state = load("posted.json", {"posted": [], "failed": []})
     done = {p["file"] for p in state["posted"]} | {f["file"] for f in state["failed"]}
-    if state["posted"] and not DRY:
+    if state["posted"] and not DRY and os.environ.get("FORCE") != "1":
+        now = datetime.now(timezone.utc)
+        # most recent posting slot (17:00 and 00:00 UTC = 19:00 / 02:00 SAST)
+        slot = max(now.replace(hour=h, minute=0, second=0, microsecond=0) - timedelta(days=d)
+                   for h in SLOT_HOURS for d in (0, 1)
+                   if now.replace(hour=h, minute=0, second=0, microsecond=0) - timedelta(days=d) <= now)
         last = datetime.fromisoformat(state["posted"][-1]["at"])
-        gap = (datetime.now(timezone.utc) - last).total_seconds() / 3600
-        if gap < MIN_GAP_H:
-            print(f"last post {gap:.1f}h ago, skipping")
+        gap = (now - last).total_seconds() / 3600
+        if last >= slot:
+            print(f"slot {slot:%Y-%m-%d %H:%M} UTC already filled, nothing to do")
             return
+        if gap < MIN_GAP_H:
+            print(f"slot {slot:%H:%M} open but last post only {gap:.1f}h ago, waiting")
+            return
+        print(f"filling slot {slot:%Y-%m-%d %H:%M} UTC (last post {gap:.1f}h ago)")
     pending = [q for q in queue if q["file"] not in done]
     if not pending:
         print("queue empty, nothing to post")
